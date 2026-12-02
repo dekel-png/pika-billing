@@ -9,6 +9,8 @@ from pathlib import Path
 os.environ["SECRET_KEY"] = "unit-test-secret-not-prod"
 os.environ["SEND_CHANNEL"] = "twilio"
 os.environ["COOKIE_SECURE"] = "0"
+os.environ["ADMIN_PASSWORD"] = "admin-test-pw"        # סשן תקף רק מול חשבון מוגדר
+os.environ["MANAGER_PASSWORD"] = "manager-test-pw"
 os.environ.pop("RENDER", None)          # בלי keep-alive בבדיקות
 os.environ.pop("TWILIO_ACCOUNT_SID", None)   # בלי מחירון חי בבדיקות — פולבק דטרמיניסטי
 os.environ.pop("TWILIO_AUTH_TOKEN", None)
@@ -382,15 +384,15 @@ class LoginLogTests(_Base):
         os.environ[key] = pw
 
     def test_personal_manager_login_is_named_in_log_and_run_report(self):
-        self._personal("TAMAR", "tamar-personal-pw-1")
+        self._personal("DANA", "dana-personal-pw-1")
         tg = []
         self.patch(app_module, "notify_telegram", lambda text: tg.append(text))
-        r, log = self.post_login("tamar-personal-pw-1")
+        r, log = self.post_login("dana-personal-pw-1")
         self.assertEqual(r.status_code, 302)
-        self.assertIn(f"login_ok ip={REAL} role=manager known=0 user=tamar", log)
-        self.assertNotIn("tamar-personal-pw-1", log)
+        self.assertIn(f"login_ok ip={REAL} role=manager known=0 user=dana", log)
+        self.assertNotIn("dana-personal-pw-1", log)
         with self.client.session_transaction() as s:
-            self.assertEqual((s["role"], s["user"]), ("manager", "tamar"))
+            self.assertEqual((s["role"], s["user"]), ("manager", "dana"))
             s["_csrf"] = "csrf-test"
         self.assertEqual(self.client.get("/test-message").status_code, 403)   # לא אדמין
         app_module.PENDING["tok"] = {"rows": list(ROWS), "bad": [], "already": [],
@@ -404,7 +406,7 @@ class LoginLogTests(_Base):
                 break
             threading.Event().wait(0.01)
         self.assertEqual(len(tg), 1)
-        self.assertIn("הפעיל/ה: tamar", tg[0])
+        self.assertIn("הפעיל/ה: dana (manager)", tg[0])
 
     def test_personal_password_too_short_is_not_loaded(self):
         self._personal("WEAK", "short-pw")
@@ -413,13 +415,44 @@ class LoginLogTests(_Base):
         self.assertIn("login_failed", log)
 
     def test_removed_personal_password_stops_working_and_shared_still_works(self):
-        self._personal("TAMAR", "tamar-personal-pw-1")
-        os.environ.pop("MANAGER_PASSWORD_TAMAR")
-        r, _ = self.post_login("tamar-personal-pw-1")
+        self._personal("DANA", "dana-personal-pw-1")
+        os.environ.pop("MANAGER_PASSWORD_DANA")
+        r, _ = self.post_login("dana-personal-pw-1")
         self.assertEqual(r.status_code, 200)
         r, log = self.post_login("manager-test-pw")
         self.assertEqual(r.status_code, 302)
         self.assertIn("user=manager", log)
+
+    def test_open_session_dies_when_personal_password_is_removed(self):
+        self._personal("DANA", "dana-personal-pw-1")
+        r, _ = self.post_login("dana-personal-pw-1")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.client.get("/").status_code, 200)
+        os.environ.pop("MANAGER_PASSWORD_DANA")
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("/login", r.headers["Location"])
+        with self.client.session_transaction() as s:
+            self.assertNotIn("role", s)
+
+    def test_personal_password_equal_to_another_account_is_not_loaded(self):
+        self._personal("EVE", "admin-test-pw")              # זהה לאדמין — לא נטענת
+        self._personal("AAA", "shared-personal-pw-1")
+        self._personal("BBB", "shared-personal-pw-1")       # זהה ל-AAA — רק הראשונה נטענת
+        users = [(r, u) for r, u, _ in app_module.login_accounts()]
+        self.assertEqual(users, [("admin", "admin"), ("manager", "manager"), ("manager", "aaa")])
+        _, log = self.post_login("admin-test-pw")
+        self.assertIn("role=admin known=0 user=admin", log)
+
+    def test_reserved_and_duplicate_names_are_not_loaded(self):
+        self._personal("ADMIN", "pretend-admin-pw-1")
+        self._personal("MANAGER", "pretend-manager-pw-1")
+        self._personal("DA.NA", "first-dana-pw-123")
+        self._personal("DANA", "second-dana-pw-123")
+        users = [u for _, u, _ in app_module.login_accounts()]
+        self.assertEqual(users, ["admin", "manager", "dana"])
+        r, _ = self.post_login("pretend-admin-pw-1")
+        self.assertEqual(r.status_code, 200)
 
     def test_empty_password_never_matches(self):
         r, log = self.post_login("")

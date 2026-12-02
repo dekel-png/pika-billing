@@ -6,7 +6,7 @@ app.py — מערכת החיובים של ג.ד. פיקה הולדינגס בע"
 דוח ריצה. כל ריצה מדווחת לטלגרם של דקל.
 
 אבטחה: סיסמאות ב-env (ADMIN_PASSWORD לדקל, MANAGER_PASSWORD למנהל החיובים,
-MANAGER_PASSWORD_<NAME> = כניסה אישית שנרשמת בשמה בלוג ובדיווח הריצה),
+MANAGER_PASSWORD_<NAME> = כניסה אישית שנרשמת בשמה בלוג ובדיווח הריצה; מחיקתה מנתקת גם סשן פתוח),
 CSRF על כל POST, האטת כניסות כושלות (מפתוח לפי IP אמיתי מאחורי פרוקסי Render —
 הלקח מתקרית הדשבורד 16/08), סשן חתום, אין סודות בקוד.
 הקשחה 21/10/2026: כותרות אבטחה על כל תגובה (HSTS, מסגור אסור, CSP בסיסי, nosniff,
@@ -252,27 +252,34 @@ def login_accounts() -> list[tuple[str, str, str]]:
     """כל החשבונות שמותר להם להיכנס: (תפקיד, שם משתמש, סיסמה).
 
     ADMIN_PASSWORD = דקל · MANAGER_PASSWORD = הכניסה המשותפת הישנה של מנהל החיובים ·
-    MANAGER_PASSWORD_<NAME> = כניסה אישית למנהל/ת חיובים (למשל MANAGER_PASSWORD_TAMAR) —
-    השם נרשם בלוג ובדיווח הריצה, וביטול הרשאה = מחיקת המשתנה. סיסמה אישית קצרה
-    מ-12 תווים לא נטענת (נכשל-סגור)."""
+    MANAGER_PASSWORD_<NAME> = כניסה אישית למנהל/ת חיובים (למשל MANAGER_PASSWORD_DANA) —
+    השם נרשם בלוג ובדיווח הריצה, ומחיקת המשתנה מבטלת גם סשן פתוח (ר' logged_in).
+    נכשל-סגור: כניסה אישית לא נטענת אם הסיסמה קצרה מ-12 תווים, אם היא זהה לסיסמה של
+    חשבון אחר (אחרת מנהל/ת היה נכנס כאדמין או על שם מישהו אחר), או אם השם שמור/כפול."""
     out = []
     if (pw := os.getenv("ADMIN_PASSWORD", "")):
         out.append(("admin", "admin", pw))
     if (pw := os.getenv("MANAGER_PASSWORD", "")):
         out.append(("manager", "manager", pw))
+    names = {"admin", "manager"}
     for key in sorted(os.environ):
         if not key.upper().startswith(MANAGER_USER_PREFIX):
             continue
         name = re.sub(r"[^0-9a-z_-]", "", key[len(MANAGER_USER_PREFIX):].lower())[:32]
         pw = os.environ[key]
-        if name and len(pw) >= MIN_PERSONAL_PASSWORD:
-            out.append(("manager", name, pw))
+        if not name or name in names or len(pw) < MIN_PERSONAL_PASSWORD:
+            continue
+        if any(hmac.compare_digest(pw.encode("utf-8"), other.encode("utf-8"))
+               for _, _, other in out):
+            continue
+        names.add(name)
+        out.append(("manager", name, pw))
     return out
 
 
 def match_account(password: str) -> tuple[str, str] | None:
     """(תפקיד, שם משתמש) של הסיסמה שהוקלדה, או None. משווים מול כל החשבונות בזמן קבוע;
-    בהתנגשות הראשון ברשימה קובע (אדמין קודם)."""
+    אין שתי סיסמאות זהות ברשימה (login_accounts מסנן), כך שיש לכל היותר התאמה אחת."""
     hit = None
     typed = password.encode("utf-8")
     for role, user, secret in login_accounts():
@@ -282,7 +289,17 @@ def match_account(password: str) -> tuple[str, str] | None:
 
 
 def logged_in() -> bool:
-    return bool(session.get("role"))
+    """סשן תקף רק כל עוד החשבון שלו עדיין מוגדר: מחיקת MANAGER_PASSWORD_<NAME> (או של
+    הכניסה המשותפת) מנתקת מיד גם דפדפן שכבר מחובר — העוגייה החתומה לבדה לא מספיקה.
+    סשן ישן בלי שם משתמש (מלפני הכניסות האישיות) שייך לחשבון ששמו כשם התפקיד."""
+    role = session.get("role")
+    if not role:
+        return False
+    user = session.get("user") or role
+    if any((role, user) == (r, u) for r, u, _ in login_accounts()):
+        return True
+    session.clear()
+    return False
 
 
 def require_login():
@@ -540,7 +557,7 @@ def start_run():
     user = session.get("user") or session.get("role") or "?"
     security_log("run_started", client_ip(), user=user, month=p["month"], rows=len(rows),
                  trial=int(bool(limit)), messages_only=int(messages_only))
-    by = f"\nהפעיל/ה: {user}"
+    by = f"\nהפעיל/ה: {user} ({session.get('role')})"
 
     def worker():
         engine.execute_run(state, rows, p["month"], limit=limit, messages_only=messages_only)
