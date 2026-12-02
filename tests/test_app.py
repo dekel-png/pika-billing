@@ -376,6 +376,56 @@ class LoginLogTests(_Base):
         self.assertNotIn("admin-test-pw", log)
         self.assertNotIn("login_failed", log)
 
+    def _personal(self, name, pw):
+        key = f"MANAGER_PASSWORD_{name}"
+        self._env.setdefault(key, os.environ.get(key))
+        os.environ[key] = pw
+
+    def test_personal_manager_login_is_named_in_log_and_run_report(self):
+        self._personal("TAMAR", "tamar-personal-pw-1")
+        tg = []
+        self.patch(app_module, "notify_telegram", lambda text: tg.append(text))
+        r, log = self.post_login("tamar-personal-pw-1")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(f"login_ok ip={REAL} role=manager known=0 user=tamar", log)
+        self.assertNotIn("tamar-personal-pw-1", log)
+        with self.client.session_transaction() as s:
+            self.assertEqual((s["role"], s["user"]), ("manager", "tamar"))
+            s["_csrf"] = "csrf-test"
+        self.assertEqual(self.client.get("/test-message").status_code, 403)   # לא אדמין
+        app_module.PENDING["tok"] = {"rows": list(ROWS), "bad": [], "already": [],
+                                     "filename": "dec.xlsx", "month": "2026-12",
+                                     "messages_only": False, "has_gmt": False, "ts": 9e12}
+        r = self.client.post("/run", data={"_csrf": "csrf-test", "token": "tok", "trial": "1"})
+        self.assertEqual(r.status_code, 302)
+        import threading
+        for _ in range(200):
+            if tg:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual(len(tg), 1)
+        self.assertIn("הפעיל/ה: tamar", tg[0])
+
+    def test_personal_password_too_short_is_not_loaded(self):
+        self._personal("WEAK", "short-pw")
+        r, log = self.post_login("short-pw")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("login_failed", log)
+
+    def test_removed_personal_password_stops_working_and_shared_still_works(self):
+        self._personal("TAMAR", "tamar-personal-pw-1")
+        os.environ.pop("MANAGER_PASSWORD_TAMAR")
+        r, _ = self.post_login("tamar-personal-pw-1")
+        self.assertEqual(r.status_code, 200)
+        r, log = self.post_login("manager-test-pw")
+        self.assertEqual(r.status_code, 302)
+        self.assertIn("user=manager", log)
+
+    def test_empty_password_never_matches(self):
+        r, log = self.post_login("")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("login_ok", log)
+
     def test_ipv6_bucketed_per_64_but_logged_in_full(self):
         a, b = "2001:db8:1:2::a", "2001:db8:1:2:ffff::b"     # אותו ‎/64
         _, log = self.post_login(self.PW, cf=a, xff=f"{a}, 172.68.10.20, 10.24.3.4")

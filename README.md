@@ -19,7 +19,8 @@
 | משתנה | מה |
 |---|---|
 | `SECRET_KEY` | מפתח סשן של Flask |
-| `ADMIN_PASSWORD` / `MANAGER_PASSWORD` | כניסת דקל / מנהל החיובים |
+| `ADMIN_PASSWORD` / `MANAGER_PASSWORD` | כניסת דקל / מנהל החיובים (כניסה משותפת ישנה) |
+| `MANAGER_PASSWORD_<NAME>` | כניסה אישית למנהל/ת חיובים (למשל `MANAGER_PASSWORD_TAMAR`), 12 תווים לפחות. השם נרשם בלוג ובדיווח הריצה לטלגרם; ביטול הרשאה = מחיקת המשתנה |
 | `SIM_BILLING_GI_KEY` / `SIM_BILLING_GI_SECRET` | API חשבונית ירוקה של ג.ד. פיקה |
 | `SEND_CHANNEL` | `dry` (בלי הודעות) / `twilio` (SMS, חי בפרוד) / `inforu` (SMS) / `whatsapp` (Green API) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM` | ספק SMS (אם twilio); שולח אלפאנומרי `GDPIKA` |

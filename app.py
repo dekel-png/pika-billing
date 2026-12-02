@@ -5,7 +5,8 @@ app.py — מערכת החיובים של ג.ד. פיקה הולדינגס בע"
 בדיקת כפל מול חשבונית ירוקה) → אישור אנושי מפורש → הפקת חשבוניות + הודעות →
 דוח ריצה. כל ריצה מדווחת לטלגרם של דקל.
 
-אבטחה: סיסמאות ב-env (ADMIN_PASSWORD לדקל, MANAGER_PASSWORD למנהל החיובים),
+אבטחה: סיסמאות ב-env (ADMIN_PASSWORD לדקל, MANAGER_PASSWORD למנהל החיובים,
+MANAGER_PASSWORD_<NAME> = כניסה אישית שנרשמת בשמה בלוג ובדיווח הריצה),
 CSRF על כל POST, האטת כניסות כושלות (מפתוח לפי IP אמיתי מאחורי פרוקסי Render —
 הלקח מתקרית הדשבורד 16/08), סשן חתום, אין סודות בקוד.
 הקשחה 21/10/2026: כותרות אבטחה על כל תגובה (HSTS, מסגור אסור, CSP בסיסי, nosniff,
@@ -243,6 +244,43 @@ def security_headers(resp):
     return resp
 
 
+MANAGER_USER_PREFIX = "MANAGER_PASSWORD_"
+MIN_PERSONAL_PASSWORD = 12
+
+
+def login_accounts() -> list[tuple[str, str, str]]:
+    """כל החשבונות שמותר להם להיכנס: (תפקיד, שם משתמש, סיסמה).
+
+    ADMIN_PASSWORD = דקל · MANAGER_PASSWORD = הכניסה המשותפת הישנה של מנהל החיובים ·
+    MANAGER_PASSWORD_<NAME> = כניסה אישית למנהל/ת חיובים (למשל MANAGER_PASSWORD_TAMAR) —
+    השם נרשם בלוג ובדיווח הריצה, וביטול הרשאה = מחיקת המשתנה. סיסמה אישית קצרה
+    מ-12 תווים לא נטענת (נכשל-סגור)."""
+    out = []
+    if (pw := os.getenv("ADMIN_PASSWORD", "")):
+        out.append(("admin", "admin", pw))
+    if (pw := os.getenv("MANAGER_PASSWORD", "")):
+        out.append(("manager", "manager", pw))
+    for key in sorted(os.environ):
+        if not key.upper().startswith(MANAGER_USER_PREFIX):
+            continue
+        name = re.sub(r"[^0-9a-z_-]", "", key[len(MANAGER_USER_PREFIX):].lower())[:32]
+        pw = os.environ[key]
+        if name and len(pw) >= MIN_PERSONAL_PASSWORD:
+            out.append(("manager", name, pw))
+    return out
+
+
+def match_account(password: str) -> tuple[str, str] | None:
+    """(תפקיד, שם משתמש) של הסיסמה שהוקלדה, או None. משווים מול כל החשבונות בזמן קבוע;
+    בהתנגשות הראשון ברשימה קובע (אדמין קודם)."""
+    hit = None
+    typed = password.encode("utf-8")
+    for role, user, secret in login_accounts():
+        if hmac.compare_digest(typed, secret.encode("utf-8")) and hit is None:
+            hit = (role, user)
+    return hit
+
+
 def logged_in() -> bool:
     return bool(session.get("role"))
 
@@ -292,18 +330,14 @@ def login():
             error = "יותר מדי ניסיונות. לנסות שוב בעוד רבע שעה."
         else:
             pw = request.form.get("password", "")
-            admin = os.getenv("ADMIN_PASSWORD", "")
-            manager = os.getenv("MANAGER_PASSWORD", "")
-            role = None
-            if admin and hmac.compare_digest(pw, admin):
-                role = "admin"
-            elif manager and hmac.compare_digest(pw, manager):
-                role = "manager"
-            if role:
+            account = match_account(pw) if pw else None
+            if account:
+                role, user = account
                 session.clear()
                 session["role"] = role
+                session["user"] = user
                 session["_csrf"] = uuid.uuid4().hex
-                security_log("login_ok", ip, role=role, known=int(known))
+                security_log("login_ok", ip, role=role, known=int(known), user=user)
                 resp = redirect(url_for("dashboard"))
                 resp.set_cookie(KNOWN_COOKIE, _known_signer().dumps(1), max_age=KNOWN_MAX_AGE,
                                 httponly=True, samesite="Lax",
@@ -502,17 +536,22 @@ def start_run():
         RUNS[run_id] = state
 
     rows = p["rows"]
+    # מי הפעיל — נקרא כאן, כי בת'רד אין סשן
+    user = session.get("user") or session.get("role") or "?"
+    security_log("run_started", client_ip(), user=user, month=p["month"], rows=len(rows),
+                 trial=int(bool(limit)), messages_only=int(messages_only))
+    by = f"\nהפעיל/ה: {user}"
 
     def worker():
         engine.execute_run(state, rows, p["month"], limit=limit, messages_only=messages_only)
         mode = " (ריצת ניסיון — שורה אחת)" if limit else ""
         if state.status != "finished":
-            notify_telegram(f"❌ ריצת חיובי סים {p['month']} נעצרה: {state.error}")
+            notify_telegram(f"❌ ריצת חיובי סים {p['month']} נעצרה: {state.error}{by}")
         elif messages_only:
             notify_telegram(
                 f"📨 שליחה חוזרת של הודעות — חיובי סים {p['month']}{mode}\n"
                 f"נשלחו {state.sent_count} · לא נשלחו {len(state.unsent)} · "
-                f"בלי מסמך (דולגו) {len(state.skipped)}\nקובץ: {p['filename']}")
+                f"בלי מסמך (דולגו) {len(state.skipped)}\nקובץ: {p['filename']}{by}")
         else:
             unsent = len(state.unsent)
             notify_telegram(
@@ -520,7 +559,7 @@ def start_run():
                 f"הופקו {state.ok_count} חשבוניות על סך {state.ok_total:,.2f} ₪ · "
                 f"נכשלו {state.fail_count} · דולגו {len(state.skipped)}"
                 + (f"\n⚠ {unsent} הודעות לא נשלחו — CSV לשליחה חוזרת בדוח הריצה" if unsent else "")
-                + f"\nקובץ: {p['filename']}")
+                + f"\nקובץ: {p['filename']}{by}")
 
     threading.Thread(target=worker, daemon=True).start()
     return redirect(url_for("run_page", run_id=run_id))
