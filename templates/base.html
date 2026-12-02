@@ -74,7 +74,8 @@ footer{padding:16px; text-align:center; font-size:12px; color:var(--muted)}
     <div class="sub">הפקת חשבוניות ושליחה ללקוחות — ג.ד. פיקה הולדינגס בע"מ</div>
   </div>
   <div class="spacer"></div>
-  {% if session.get('role') %}<a href="{{ url_for('dashboard') }}">ראשי</a>
+  {% if session.get('role') %}{% if session.get('user') %}<span class="sub">מחובר/ת: {{ session.get('user') }}</span>{% endif %}
+  <a href="{{ url_for('dashboard') }}">ראשי</a>
   <a href="{{ url_for('logout') }}">יציאה</a>{% endif %}
 </header>
 <main>{% block content %}{% endblock %}</main>
