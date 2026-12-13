@@ -43,6 +43,8 @@ except Exception:
     IL_TZ = None
 
 GI_BASE = os.getenv("SIM_BILLING_GI_BASE", "https://api.greeninvoice.co.il/api/v1").strip()
+GI_OAUTH_URL = os.getenv("SIM_BILLING_GI_OAUTH_URL",
+                         "https://api.morning.co/idp/v1/oauth/token").strip()
 EXPECTED_TAX_ID = os.getenv("EXPECTED_TAX_ID", "515980514").strip()
 BUSINESS_NAME = "ג.ד. פיקה הולדינגס בע\"מ"
 
@@ -413,18 +415,47 @@ class GiError(RuntimeError):
 
 
 def gi_token() -> dict:
+    """טוקן גישה למורנינג (חשבונית ירוקה). מ-11/2026 הטוקן מונפק ב-OAuth 2.0
+    (client-credentials) ב-api.morning.co; נקודת ה-/account/token הישנה מחזירה 404.
+    הישנה נשארת כגיבוי בלבד. ה-API של המסמכים עצמו לא השתנה."""
     key = os.getenv("SIM_BILLING_GI_KEY", "").strip()
     secret = os.getenv("SIM_BILLING_GI_SECRET", "").strip()
     if not key or not secret:
         raise GiError("חסרים מפתחות חשבונית ירוקה (SIM_BILLING_GI_KEY/SECRET)")
-    r = requests.post(f"{GI_BASE}/account/token", json={"id": key, "secret": secret},
-                      headers={"Content-Type": "application/json"}, timeout=30)
-    if r.status_code >= 400:
-        raise GiError(f"חשבונית ירוקה דחתה את המפתחות (HTTP {r.status_code})")
-    jwt = (r.json() or {}).get("token") or r.headers.get("X-Authorization-Bearer", "")
+    hdr = {"Content-Type": "application/json", "Accept": "application/json"}
+    errors, jwt = [], ""
+    try:
+        r = requests.post(GI_OAUTH_URL, headers=hdr, timeout=30,
+                          json={"grant_type": "client_credentials",
+                                "client_id": key, "client_secret": secret})
+        if r.status_code == 200:
+            jwt = (_json_dict(r)).get("accessToken") or ""
+        if not jwt:
+            errors.append(f"OAuth HTTP {r.status_code}")
+    except requests.RequestException as e:
+        errors.append(f"OAuth {type(e).__name__}")
     if not jwt:
-        raise GiError("חשבונית ירוקה לא החזירה טוקן")
+        try:
+            r = requests.post(f"{GI_BASE}/account/token", headers=hdr, timeout=30,
+                              json={"id": key, "secret": secret})
+            if r.status_code < 400:
+                jwt = (_json_dict(r)).get("token") or \
+                    r.headers.get("X-Authorization-Bearer", "")
+            if not jwt:
+                errors.append(f"ישן HTTP {r.status_code}")
+        except requests.RequestException as e:
+            errors.append(f"ישן {type(e).__name__}")
+    if not jwt:
+        raise GiError("חשבונית ירוקה לא הנפיקה טוקן (" + "; ".join(errors) + ")")
     return {"Authorization": f"Bearer {jwt}", "Content-Type": "application/json"}
+
+
+def _json_dict(r) -> dict:
+    try:
+        body = r.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def gi_verify_business(headers) -> str:
