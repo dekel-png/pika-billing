@@ -225,5 +225,72 @@ class MonthDocsAndRunTests(unittest.TestCase):
         self.assertEqual(st.sent_count, 1)
 
 
+
+class _Resp:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {}
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+
+class GiTokenTests(unittest.TestCase):
+    """מורנינג עברו ל-OAuth 2.0 (11/2026): הטוקן מ-api.morning.co, הישן רק כגיבוי."""
+
+    def setUp(self):
+        self._post = engine.requests.post
+        self._env = {k: os.environ.get(k) for k in ("SIM_BILLING_GI_KEY", "SIM_BILLING_GI_SECRET")}
+        os.environ["SIM_BILLING_GI_KEY"] = "unit-id"
+        os.environ["SIM_BILLING_GI_SECRET"] = "unit-secret"
+        self.calls = []
+
+    def tearDown(self):
+        engine.requests.post = self._post
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def fake(self, by_url):
+        def post(url, **kw):
+            self.calls.append((url, kw.get("json")))
+            return by_url(url)
+        engine.requests.post = post
+
+    def test_oauth_first(self):
+        self.fake(lambda url: _Resp(200, {"accessToken": "tok-oauth"}))
+        h = engine.gi_token()
+        self.assertEqual(h["Authorization"], "Bearer tok-oauth")
+        self.assertEqual(len(self.calls), 1)
+        url, body = self.calls[0]
+        self.assertEqual(url, engine.GI_OAUTH_URL)
+        self.assertEqual(body, {"grant_type": "client_credentials",
+                                "client_id": "unit-id", "client_secret": "unit-secret"})
+
+    def test_legacy_fallback(self):
+        self.fake(lambda url: _Resp(404) if url == engine.GI_OAUTH_URL
+                  else _Resp(200, {"token": "tok-old"}))
+        self.assertEqual(engine.gi_token()["Authorization"], "Bearer tok-old")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_both_fail_reports_without_secret(self):
+        self.fake(lambda url: _Resp(401, {"error": "invalid_client"})
+                  if url == engine.GI_OAUTH_URL else _Resp(404))
+        with self.assertRaises(engine.GiError) as cm:
+            engine.gi_token()
+        msg = str(cm.exception)
+        self.assertIn("OAuth HTTP 401", msg)
+        self.assertIn("HTTP 404", msg)
+        self.assertNotIn("unit-secret", msg)
+
+    def test_missing_keys(self):
+        os.environ["SIM_BILLING_GI_KEY"] = ""
+        with self.assertRaises(engine.GiError):
+            engine.gi_token()
+
+
 if __name__ == "__main__":
     unittest.main()
